@@ -1,8 +1,18 @@
-# Ignore all
-*
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
 
-# Unignore all with extensions
-!*.*
+# Generated / temporary outputs
+Generator/data/captcha/
+captcha_data*
+captcha_label*
 
-# Unignore all dirs
-!*/
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

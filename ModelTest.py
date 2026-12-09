@@ -1,43 +1,65 @@
-from Models import *
+import argparse
+from pathlib import Path
 
-with open('captcha_data', 'rb') as f:
-    data = torch.load(f)
-with open('captcha_label', 'rb') as f:
-    labels = torch.load(f)
-with open('Net_param', 'rb') as f:
-    net_param = torch.load(f)
-with open('Decode_param', 'rb') as f:
-    dec_param = torch.load(f)
-with open('Cls_param', 'rb') as f:
-    cls_param = torch.load(f)
+import torch
+from torch.utils.data import DataLoader
+
+from DataProcessing import PROJECT_DIR, RealCaptchaDataset, decode_label
+from Models import Classifier, Decoder, Encoder
 
 
-class Tester(nn.Module):
+def main():
+    parser = argparse.ArgumentParser(description='Evaluate saved CAPTCHA solver .pt weights on held-out Raw/ PNGs.')
+    parser.add_argument('--weights', type=Path, default=PROJECT_DIR / 'captcha_solver.pt', help='Saved .pt checkpoint path')
+    parser.add_argument('--split', choices=['test', 'val', 'all'], default='test', help='Dataset split to evaluate')
+    parser.add_argument('--show-samples', type=int, default=5, help='Number of sample predictions to print')
+    args = parser.parse_args()
 
-    def __init__(self, net_p, cls_p, dec_p):
-        super(Tester, self).__init__()
-        self.Net = Encoder()
-        self.Net.load_state_dict(net_p)
-        self.Dec = Decoder()
-        self.Dec.load_state_dict(dec_p)
-        self.Cls = Classifier()
-        self.Cls.load_state_dict(cls_p)
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    ckpt = torch.load(args.weights, map_location=device, weights_only=True)
 
-    def forward(self, x):
-        x = self.Net(x)
-        y = self.Cls(x)
-        r = self.Dec(x)
-        return y, r
+    encoder = Encoder().to(device).eval()
+    classifier = Classifier().to(device).eval()
+    decoder = Decoder().to(device).eval()
+    encoder.load_state_dict(ckpt['encoder'])
+    classifier.load_state_dict(ckpt['classifier'])
+    decoder.load_state_dict(ckpt['decoder'])
+
+    dataset = RealCaptchaDataset(split=args.split, augment=False)
+    loader = DataLoader(dataset, batch_size=32, shuffle=False)
+
+    char_correct = 0
+    char_total = 0
+    full_correct = 0
+    full_total = 0
+    samples = []
+
+    with torch.no_grad():
+        for x, y in loader:
+            x = x.to(device)
+            y = y.to(device)
+            logits = classifier(encoder(x))
+            preds = logits.argmax(dim=1)
+            matches = (preds == y)
+            char_correct += matches.sum().item()
+            char_total += y.numel()
+            full_correct += matches.all(dim=1).sum().item()
+            full_total += y.size(0)
+            for gt, pr in zip(y.cpu().tolist(), preds.cpu().tolist()):
+                if len(samples) < args.show_samples:
+                    samples.append((decode_label(gt), decode_label(pr)))
+
+    print(
+        f'Evaluated {args.weights.name} on split="{args.split}" (n={full_total}, {device}):\n'
+        f'  Per-character accuracy : {char_correct / max(char_total, 1):.4f} ({char_correct}/{char_total})\n'
+        f'  Full-CAPTCHA accuracy  : {full_correct / max(full_total, 1):.4f} ({full_correct}/{full_total})'
+    )
+    if samples:
+        print('Sample predictions (ground truth -> predicted):')
+        for gt, pr in samples:
+            mark = 'OK' if gt == pr else 'MISS'
+            print(f'  {gt} -> {pr} [{mark}]')
 
 
-torch.backends.cudnn.benchmark = True
-data = data.cuda()
-labels = labels.cuda()
-model = Tester(net_param, cls_param, dec_param).cuda()
-
-
-c, x = model(data[691:711])
-c = torch.argmax(c, dim=1)
-la = labels[691:711]
-accuracy = float((la == c).sum())
-print('Accuracy:', accuracy / (20 * 5))
+if __name__ == '__main__':
+    main()

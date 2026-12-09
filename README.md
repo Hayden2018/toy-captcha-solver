@@ -1,21 +1,41 @@
-Captcha Recognizer is a simple Python program using convolutional neural networks to recognize words in a specific type of Captcha. 
-It is implemented using Pytorch. The targeted captcha are those found on : https://w6.ab.ust.hk/fbs_user/html/main.htm<br><br>
-The current best weight for the model has around 80% accuracy by each character and 33% full correct accuracy.<br><br>
-The model is first trained on ten thousands of generated sample which is similar to true captcha with auto generated labels. 
-After that, I manually label a few hundreds true captcha and for further adjust of the parameters of the model. 
-Without the generator, I need to manually labels a several thousands of labels to get the model to work.<br><br>
-Training use auto-encoder for regularization with data pre-processing.
-#
-<b>captcha_reducer.py</b> : This script is for pre-processing the input image.<br>
-<b>Models.py</b> : This file define the three neural models in this program. Including encoder, decoder and classifier.<br>
-<b>ModelTrain.py</b> : This script is for training the models on generated sample. Written for two GPU.<br>
-<b>ModelTransfer.py</b> : This script is for training the models on true data. Written for two GPU.<br>
-<b>ModelTest.py</b> : This script is for testing the accuracy of the model with GPU.
-It should be place in the same directory as Models.py and parameter files.<br>
-<b>Recognizer.py</b> : This file contain the function recognize which act as a API. 
-It in-take the captcha to be recognized as Pytorch tensor and return the recognized result as string.<br>
-<b>DataProcessing.py</b> : This file contain functions that are used to prepare data for training.<br>
-<b>Generator/</b> : This directory contain the sample generator.<br>
-<b>Cls_param</b> : Parameters for the classification network.<br>
-<b>Net_param</b> : Parameters for the encoder network.<br>
-<b>Decode_param</b> : Parameters for the decoder network. (Only used during training for regularization purpose)<br>
+# toy-captcha-solver
+
+A PyTorch convolutional neural network with autoencoder regularization built to recognize 5-character CAPTCHAs originally from an HKUST booking portal (`https://w6.ab.ust.hk/fbs_user/html/main.htm`). Because the original website is no longer online, this project is now preserved as a curiosity.
+
+## Approach & Performance
+
+Rather than manually labeling thousands of real CAPTCHAs, the model uses a two-stage training pipeline:
+
+1. **Synthetic pretraining (`ModelTrain.py`):** Generates 50×200 synthetic CAPTCHAs directly in memory from the fonts, crossing lines, and background under `Generator/data/`, preprocesses them with `CaptchaReducer`, and trains the encoder + classifier + decoder autoencoder.
+2. **Transfer fine-tuning (`ModelTransfer.py`):** Fine-tunes the pretrained weights directly on ~700 manually labeled real CAPTCHAs in `Raw/` (split deterministically into train / val / test).
+
+On the 100 held-out real test CAPTCHAs, the saved `captcha_solver.pt` checkpoint achieves **88.6% per-character accuracy** and **58.0% full 5-character exact-match accuracy**.
+
+## Project Structure
+
+- `Models.py` — `Encoder`, `Classifier`, and regularization `Decoder` PyTorch modules.
+- `CaptchaReducer.py` — Removes crossing dark lines and static background from 50×200 RGB CAPTCHAs.
+- `DataProcessing.py` — On-the-fly `SyntheticCaptchaDataset` and `RealCaptchaDataset` reading directly from raw images.
+- `Generator/` — Synthetic CAPTCHA generator (`captcha_generator.py`) and font/line/background assets (`data/`).
+- `Raw/` — Manually labeled real 5-character CAPTCHA PNGs.
+- `ModelTrain.py` — Stage 1 synthetic pretraining → `captcha_pretrain.pt`.
+- `ModelTransfer.py` — Stage 2 fine-tuning on `Raw/` → `captcha_solver.pt`.
+- `ModelTest.py` — Evaluates `captcha_solver.pt` on the held-out real test split.
+- `Recognizer.py` — Single-image inference CLI & Python helper (`getIMG`, `recognize`).
+- `captcha_pretrain.pt` / `captcha_solver.pt` — Pretrained and fine-tuned PyTorch weights.
+
+## Usage
+
+Requires Python 3, PyTorch, NumPy, Pillow, and Matplotlib.
+
+```bash
+# Recognize a single CAPTCHA image (defaults to captcha.png)
+python Recognizer.py captcha.png --no-show
+
+# Evaluate saved weights on the 100 held-out real CAPTCHAs
+python ModelTest.py
+
+# Retrain from scratch (Stage 1 synthetic pretraining -> Stage 2 real fine-tuning)
+python ModelTrain.py --no-show
+python ModelTransfer.py --no-show
+```

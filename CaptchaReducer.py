@@ -1,107 +1,80 @@
+from pathlib import Path
 import numpy as np
 from PIL import Image
-import os
 
 
 class CaptchaReducer:
+    """Removes dark crossing lines and static background from 50x200 RGB CAPTCHAs,
+    returning a 50x200 uint8 binary image (0 = background, 255 = foreground)."""
 
-    def __init__(self, bg):
-        self.bg = np.array(Image.open(bg), dtype=np.int16)
-        pass
+    def __init__(self, bg, line_threshold=10, bg_threshold=10):
+        self.bg = np.asarray(Image.open(bg).convert('RGB'), dtype=np.int16)
+        self.line_threshold = line_threshold
+        self.bg_threshold = bg_threshold
 
-    # Allow the instance of this class to be called like a function
-    def __call__(self, filename):
-        if isinstance(filename, np.ndarray):
-            self.captcha = filename
-            self.captcha = self.remove_line()
-            self.captcha = self.remove_background()
-            return self.captcha
-        else:
-            self.captcha = np.array(Image.open(filename), dtype=np.uint16)
-            self.filename = filename
-            self.captcha = self.remove_line()
-            self.captcha = self.remove_background()
-            self.captcha = Image.fromarray(self.captcha)
-            self.captcha.save(self.filename)
-            print('Saved as:', self.filename)
+    def __call__(self, image_or_path, save_in_place=False):
+        if isinstance(image_or_path, np.ndarray):
+            rgb = np.asarray(image_or_path, dtype=np.int16)
+            if rgb.ndim == 3 and rgb.shape[2] == 4:
+                rgb = rgb[:, :, :3]
+            return self.reduce_rgb(rgb)
 
-    # remove background color in captcha so that only words and a line is left.
-    # if the difference of a pixel between 2 images is smaller than 10, then make it black.
-    # The input should be two 3D np array and returning a 3D np array.
-    def remove_background(self):
-        BLACK = [0, 0, 0]
-        WHITE = [255, 255, 255]
-        color_difference_threshold = 10
-        tmp = []
-        captcha = self.captcha
-        bg = self.bg
+        if isinstance(image_or_path, Image.Image):
+            rgb = np.asarray(image_or_path.convert('RGB'), dtype=np.int16)
+            return self.reduce_rgb(rgb)
 
-        # loop through every pixel in captcha and bg. If the color difference of RGB in two pictures is smaller than
-        # the threshold, then it should be a part of background, and mark it as black. Else mark it as white.
-        for j in range(50):
-            tmp.append([])
-            for captcha_pixel, bg_pixel in zip(captcha[j], bg[j]):
-                if abs(captcha_pixel[0] - WHITE[0]) < color_difference_threshold and abs(
-                        captcha_pixel[1] - WHITE[1]) < color_difference_threshold and abs(
-                        captcha_pixel[2] - WHITE[2]) < color_difference_threshold or abs(captcha_pixel[0] - bg_pixel[0]) < color_difference_threshold and abs(
-                        captcha_pixel[1] - bg_pixel[1]) < color_difference_threshold and abs(
-                        captcha_pixel[2] - bg_pixel[2]) < color_difference_threshold:
-                    tmp[j].append(BLACK)
-                else:
-                    tmp[j].append(WHITE)
+        path = Path(image_or_path)
+        with Image.open(path) as im:
+            rgb = np.asarray(im.convert('RGB'), dtype=np.int16)
+        reduced = self.reduce_rgb(rgb)
+        if save_in_place:
+            Image.fromarray(reduced, mode='L').save(path)
+            print('Saved as:', path)
+        return reduced
 
-        # Convert numpy array to image object
-        captcha = Image.fromarray(np.uint8(tmp)).convert('L')
-        captcha = np.array(captcha)
-        return captcha
+    def remove_line(self, captcha_rgb):
+        """Replace dark line pixels and their 8-connected neighbors with white (255)."""
+        t = self.line_threshold
+        is_black = (
+            (np.abs(captcha_rgb[:, :, 0]) < t)
+            & (np.abs(captcha_rgb[:, :, 1]) < t)
+            & (np.abs(captcha_rgb[:, :, 2]) < t)
+        )
+        # Only interior black pixels trigger neighbor dilation (matching original bounds)
+        interior = np.zeros_like(is_black)
+        interior[1:-1, 1:-1] = is_black[1:-1, 1:-1]
 
-    # because when this function is called, the final result is not yet stored into self.captcha.
-    # Therefore staticmethod is used here and just directly passing the temporary object.
-    @staticmethod
-    def pixel_aside_is_black(captcha, a, b, threshold):
-        BLACK = [0, 0, 0]
-        for j in range(-1+b, 2+b):
-            for i in range(-1+a, 2+a):
-                # Now fixed some small white pixel appearing on the top and bottom of the image.
-                if i <= 0 or j <= 0 or (i == a and j == b) or i >= 199 or j >= 49:
+        near_black = is_black.copy()
+        h, w = is_black.shape
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
                     continue
-                if abs(int(captcha[j][i][0]) - int(BLACK[0])) < threshold and abs(int(captcha[j][i][1]) - int(BLACK[1])) < threshold and abs(int(captcha[j][i][2]) - int(BLACK[2])) < threshold:
-                    return True
-        return False
+                ys = slice(max(0, -dy), h - max(0, dy))
+                xs = slice(max(0, -dx), w - max(0, dx))
+                yd = slice(max(0, dy), h - max(0, -dy))
+                xd = slice(max(0, dx), w - max(0, -dx))
+                near_black[yd, xd] |= interior[ys, xs]
 
-    # remove the line in RGB image.
-    # Also if the pixel is beside or is extreme dark color, remove itself.
-    def remove_line(self):
-        captcha = self.captcha
-        BLACK = [0, 0, 0]
-        WHITE = [255, 255, 255]
-        COLOR = BLACK
-        threshold = 10
-        tmp = captcha
+        cleaned = captcha_rgb.copy()
+        cleaned[near_black] = 255
+        return cleaned
 
-        for j in range(50):
-            for i, captcha_pixel in enumerate(captcha[j]):
-                if self.pixel_aside_is_black(tmp, i, j, threshold) or abs(int(captcha_pixel[0]) - int(COLOR[0])) < threshold and abs(int(captcha_pixel[1]) - int(COLOR[1])) < threshold and abs(int(captcha_pixel[2]) - int(COLOR[2])) < threshold:
-                    tmp[j][i] = WHITE.copy()
+    def remove_background(self, captcha_rgb):
+        """Mask white and background-matching pixels to black (0), text to white (255)."""
+        t = self.bg_threshold
+        is_white = (
+            (np.abs(captcha_rgb[:, :, 0] - 255) < t)
+            & (np.abs(captcha_rgb[:, :, 1] - 255) < t)
+            & (np.abs(captcha_rgb[:, :, 2] - 255) < t)
+        )
+        is_bg = (
+            (np.abs(captcha_rgb[:, :, 0] - self.bg[:, :, 0]) < t)
+            & (np.abs(captcha_rgb[:, :, 1] - self.bg[:, :, 1]) < t)
+            & (np.abs(captcha_rgb[:, :, 2] - self.bg[:, :, 2]) < t)
+        )
+        return np.where(is_white | is_bg, 0, 255).astype(np.uint8)
 
-        captcha = np.array(tmp)
-        return captcha
-
-
-def main():
-    cwd = os.getcwd()
-    BACKGROUND = '/background.png'
-    CAPTCHA_PATH = '/Original Data'
-
-    reducer = CaptchaReducer(cwd + BACKGROUND)
-    # Recursively reduce all bg in current directory
-
-    for directories, folders, files in os.walk(cwd + CAPTCHA_PATH):
-        os.chdir(directories)
-        for file in files:
-            if file.endswith('.png'):
-                reducer(file)
-
-
-if __name__ == "__main__":
-    main()
+    def reduce_rgb(self, captcha_rgb):
+        cleaned = self.remove_line(captcha_rgb)
+        return self.remove_background(cleaned)

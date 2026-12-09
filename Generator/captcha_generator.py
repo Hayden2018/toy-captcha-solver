@@ -1,128 +1,114 @@
-# This program is for generating captcha. Captcha will be saved at /data/captcha.
+import argparse
+from pathlib import Path
+from random import choice, randint
 
 from PIL import Image, ImageDraw, ImageFont
-from random import randint, choice
-import os
+
+DATA_DIR = Path(__file__).resolve().parent / 'data'
+WORD_LIST = '23456789abcdefghkmnprwxy'
+TEXT_COLORS = [
+    (130, 130, 255, 191),  # Blue
+    (20, 20, 20, 170),     # Dark gray / black
+]
 
 
 class Line:
-    # Initializer parameters here
+    """Applies a randomly flipped crossing line overlay onto an RGBA CAPTCHA."""
+
     def __init__(self, image):
         self.vflip = randint(0, 1)
         self.hflip = randint(0, 1)
         self.image = image
-        # ratio
-        # x, y pos (use Box parameter in Image.paste)
 
-    # Augmentation will effect here
     def draw(self, image):
+        overlay = self.image
         if self.vflip:
-            self.image.transpose(Image.FLIP_TOP_BOTTOM)
+            overlay = overlay.transpose(Image.FLIP_TOP_BOTTOM)
         if self.hflip:
-            self.image.transpose(Image.FLIP_LEFT_RIGHT)
-        # paste self.image to image.
-        # image.paste(self.image, (0, 0), self.image)
-        return Image.alpha_composite(image, self.image)
+            overlay = overlay.transpose(Image.FLIP_LEFT_RIGHT)
+        return Image.alpha_composite(image, overlay)
 
 
 class CaptchaText:
-    # Input a list with len = 5, eg ['a', 'b', '3', 'd', '5'] and font to be used
-    def __init__(self, text, font, colour):
+    """Draws hollow outlined 5-character CAPTCHA text onto an RGBA canvas."""
+
+    def __init__(self, text, font, colour, x_offset=11, y_offset=5):
         self.text = text
         self.font = font
         self.colour = colour
-        # self.image stores the captcha words generated.
-        self.image = Image.new('RGBA', (200, 50), (0, 0, 0, 0))
+        self.x_offset = x_offset
+        self.y_offset = y_offset
 
     def draw(self, image):
-        # Create a canvas.
-        drawCanvas = ImageDraw.Draw(self.image)
+        layer = Image.new('RGBA', (200, 50), (0, 0, 0, 0))
+        draw_canvas = ImageDraw.Draw(layer)
 
-        x = 11
-        y = 5 - self.font.getoffset(self.text)[1]
+        bbox = self.font.getbbox(self.text)
+        x = self.x_offset
+        y = self.y_offset - bbox[1]
 
-        # By re-drawing the same pattern with offset +- 1 on each side, the stroke / outline of words can be formed.
-        drawCanvas.text([x - 1, y - 1], self.text, fill=self.colour, font=self.font)
-        drawCanvas.text([x + 1, y - 1], self.text, fill=self.colour, font=self.font)
-        drawCanvas.text([x - 1, y + 1], self.text, fill=self.colour, font=self.font)
-        drawCanvas.text([x + 1, y + 1], self.text, fill=self.colour, font=self.font)
+        # Draw 1-px outline in all four diagonal offsets, then hollow out the center
+        draw_canvas.text((x - 1, y - 1), self.text, fill=self.colour, font=self.font)
+        draw_canvas.text((x + 1, y - 1), self.text, fill=self.colour, font=self.font)
+        draw_canvas.text((x - 1, y + 1), self.text, fill=self.colour, font=self.font)
+        draw_canvas.text((x + 1, y + 1), self.text, fill=self.colour, font=self.font)
+        draw_canvas.text((x, y), self.text, fill=(0, 0, 0, 0), font=self.font)
 
-        # Hollow the words by making it transparent.
-        self.colour = (0, 0, 0, 0)
-        drawCanvas.text([x, y], self.text, fill=self.colour, font=self.font)
-
-        # image.paste(self.image, (0, 0), self.image)
-        return Image.alpha_composite(image, self.image)
+        return Image.alpha_composite(image, layer)
 
 
-# n is the number of captcha to be generated
-def captcha_generator(n):
-    cwd = os.getcwd()
-    FONT_PATH = '\data\\fonts\\'
-    [FONTS] = [[file for file in files if file.endswith('.ttf') or file.endswith('.TTF')] for
-               directories, folders, files in os.walk(cwd + FONT_PATH)]
-    LINE_PATH = '\data\\line\\'
-    [LINES] = [[file for file in files if file.endswith('.png')] for directories, folders, files in
-               os.walk(cwd + LINE_PATH)]
-    BACKGROUND_PATH = '\data\\'
-    BACKGROUND = 'background.png'
-    SAVE_PATH = '\data\\captcha\\'
-    WORD_LIST = '23456789abcdefghkmnprwxy'
+class CaptchaSynthesizer:
+    """In-memory synthetic CAPTCHA generator preloading fonts, lines, and background."""
 
-    BLUE = (130, 130, 255, 191)
-    BLACK = (20, 20, 20, 170)
+    def __init__(self, data_dir=None, font_size=45):
+        root = Path(data_dir) if data_dir is not None else DATA_DIR
+        self.background = Image.open(root / 'background.png').convert('RGBA')
+        self.fonts = [
+            ImageFont.truetype(str(p), font_size)
+            for p in sorted((root / 'fonts').iterdir())
+            if p.suffix.lower() == '.ttf'
+        ]
+        self.lines = [
+            Image.open(p).convert('RGBA')
+            for p in sorted((root / 'line').iterdir())
+            if p.suffix.lower() == '.png'
+        ]
+        if not self.fonts or not self.lines:
+            raise FileNotFoundError(f'Missing font or line assets in {root}')
 
-    # Create a new image by coping the background.
-    background_layer = Image.open(os.path.join(os.getcwd() + BACKGROUND_PATH, BACKGROUND)).convert('RGBA')
-    # background is now ready.
+    def generate(self, text=None, jitter=True):
+        if text is None:
+            text = ''.join(choice(WORD_LIST) for _ in range(5))
 
+        captcha = Image.alpha_composite(Image.new('RGBA', (200, 50)), self.background)
+        font = choice(self.fonts)
+        colour = choice(TEXT_COLORS)
+        x_off = 11 + (randint(-2, 2) if jitter else 0)
+        y_off = 5 + (randint(-2, 2) if jitter else 0)
+        captcha = CaptchaText(text, font, colour, x_offset=x_off, y_offset=y_off).draw(captcha)
+        captcha = Line(choice(self.lines)).draw(captcha)
+        return captcha.convert('RGB'), text
+
+
+def captcha_generator(n, out_dir=None):
+    save_dir = Path(out_dir) if out_dir is not None else DATA_DIR / 'captcha'
+    save_dir.mkdir(parents=True, exist_ok=True)
+    synth = CaptchaSynthesizer()
     for i in range(n):
-
-        # Known problem:
-        # image.paste(image2, (0, 0), image2) is malfunctioning when 'image' and 'image2' are 'RGBA'.
-        # See:
-        # https://stackoverflow.com/questions/5324647/how-to-merge-a-transparent-png-image-with-another-image-using-pil
-        # Solution: use 'Image.alpha_composite' instead.
-
-        captcha = Image.new('RGBA', (200, 50))
-        # captcha.paste(background_layer, (0, 0), background_layer)
-        captcha = Image.alpha_composite(captcha, background_layer)
-
-        # Generate a 5-digit word, from word list, repeatable.
-        text = ''
-        for a in range(5):
-            text += choice(WORD_LIST)
-
-        # Randomly select a type of fonts for generating captcha.
-        font = choice(FONTS)
-
-        # Randomly select colour of words, either blue or black.
-        colour = choice([BLUE, BLACK])
-
-        # draw them out by calling captcha text class.
-        font_size = 45
-        font_file = ImageFont.truetype(cwd + FONT_PATH + font, font_size)
-        text_layer = CaptchaText(text, font_file, colour)
-        captcha = text_layer.draw(captcha)
-
-        # Randomly select a line type.
-        line = choice(LINES)
-
-        # add line on top of it
-        # line_file = Image.open(cwd + LINE_PATH + line, "RGBA")
-        line_file = Image.open(cwd + LINE_PATH + line)
-        line_file = line_file.convert('RGBA')
-        line_layer = Line(line_file)
-        captcha = line_layer.draw(captcha)
-
-        # save with the corresponding answer.
-        captcha.save(cwd + SAVE_PATH + text + '.png', 'PNG')
-        print('Saved as:', cwd + SAVE_PATH + text + '.png')
+        img, text = synth.generate(jitter=False)
+        out_path = save_dir / f'{text}.png'
+        img.save(out_path, 'PNG')
+        if (i + 1) % 500 == 0 or i + 1 == n:
+            print(f'Generated {i + 1}/{n} CAPTCHAs -> {save_dir}')
 
 
 def main():
-    captcha_generator(45000)
+    parser = argparse.ArgumentParser(description='Generate synthetic CAPTCHA PNGs.')
+    parser.add_argument('-n', type=int, default=100, help='Number of CAPTCHAs to generate')
+    parser.add_argument('--out-dir', type=Path, default=DATA_DIR / 'captcha', help='Output directory')
+    args = parser.parse_args()
+    captcha_generator(args.n, args.out_dir)
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()
